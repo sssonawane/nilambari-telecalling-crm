@@ -1,0 +1,11 @@
+node_modules
+dist
+uploads
+_backups
+.env
+.env.*
+!.env.example
+.git
+qa-screenshots
+docs
+deploy/.env*

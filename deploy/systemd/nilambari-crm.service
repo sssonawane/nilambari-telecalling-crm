@@ -1,0 +1,22 @@
+[Unit]
+Description=NILAMBARI TELECALLING CRM
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=nilambari
+Group=nilambari
+WorkingDirectory=/opt/nilambari/telecalling-crm
+EnvironmentFile=/etc/nilambari/nilambari.env
+ExecStart=/usr/bin/node --env-file=/etc/nilambari/nilambari.env /opt/nilambari/telecalling-crm/dist/server/index.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nilambari /opt/nilambari/telecalling-crm/dist
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
