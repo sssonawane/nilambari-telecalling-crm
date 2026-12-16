@@ -1,12 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
-import { config } from './config.js';
 import { pool } from './db.js';
 import { HttpError } from './http.js';
 import { apiLimiter, originGuard } from './middleware.js';
@@ -28,7 +26,6 @@ export function createApp() {
       crossOriginResourcePolicy: { policy: 'same-origin' },
     }),
   );
-  app.use(cors({ origin: [config.clientOrigin, config.appUrl], credentials: true }));
   app.use(express.json({ limit: '3mb' }));
   app.use(cookieParser());
 
