@@ -100,6 +100,7 @@ export function RegisterPage() {
   const [busy, setBusy] = useState(false);
   const [otp, setOtp] = useState('');
   const [devOtp, setDevOtp] = useState('');
+  const [otpMessage, setOtpMessage] = useState('');
   const [loginId, setLoginId] = useState('');
   const [applicationNo, setApplicationNo] = useState('');
   const [devLink, setDevLink] = useState('');
@@ -148,6 +149,7 @@ export function RegisterPage() {
       setLoginId(d.loginId);
       setApplicationNo(d.applicationNo || '');
       setDevOtp(d.devOtp || '');
+      setOtpMessage(d.message || '');
       setStep(3);
     } catch (e) {
       setErr(errMsg(e));
@@ -178,6 +180,7 @@ export function RegisterPage() {
     try {
       const d = await api('/auth/resend-otp', { method: 'POST', body: { mobile: form.mobile } });
       if (d.devOtp) setDevOtp(d.devOtp);
+      if (d.message) setOtpMessage(d.message);
     } catch (e) {
       setErr(errMsg(e));
     } finally {
@@ -306,7 +309,7 @@ export function RegisterPage() {
 
       {step === 3 && (
         <form onSubmit={verify}>
-          <div className="note">OTP is sent to {form.mobile}. Enter the 6-digit code. / तुमच्या मोबाईलवर OTP पाठवला आहे.</div>
+          <div className="note">{otpMessage || `OTP is sent to ${form.mobile}. Enter the 6-digit code.`}</div>
           {devOtp && (
             <div className="dev-box">
               <strong>Development mode:</strong> SMS provider is not configured, so no SMS was sent. Your OTP is <strong className="mono">{devOtp}</strong>. In production this code is sent only by SMS.

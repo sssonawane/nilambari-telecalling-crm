@@ -153,7 +153,7 @@ router.post('/register/start', otpLimiter, async (req, res) => {
     otpSent: result.sms.status === 'SENT',
     smsStatus: result.sms.status,
     ...(devOtpAllowed() ? { devOtp: result.code } : {}),
-    message: 'OTP sent to your mobile number. Enter it to verify.',
+    message: result.sms.status === 'SENT' ? 'OTP sent to your mobile number. Enter it to verify.' : result.sms.configured ? 'OTP could not be sent by SMS. Please try again.' : 'SMS is not configured. OTP was not sent. Contact the administrator.',
   });
 });
 
@@ -239,7 +239,7 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
     otpSent: result.sms.status === 'SENT',
     smsStatus: result.sms.status,
     ...(devOtpAllowed() ? { devOtp: result.code } : {}),
-    message: 'A new OTP has been sent.',
+    message: result.sms.status === 'SENT' ? 'A new OTP has been sent.' : result.sms.configured ? 'OTP could not be sent by SMS. Please try again.' : 'SMS is not configured. OTP was not sent. Contact the administrator.',
   });
 });
 
