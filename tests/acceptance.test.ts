@@ -931,4 +931,42 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     assert.equal(login.status, 200, JSON.stringify(login.data));
     assert.equal(login.data.user.role, 'CALLER');
   });
+
+  await t.test('20 OTP resend cooldown, old OTP invalidation, attempt lockout and expiry', async () => {
+    const F = new Client();
+    const form = registrationForm({ fullName: 'OTP Security Test', mobile: '9812345687', whatsapp: '9812345687' });
+    const start = await F.post('/api/auth/register/start', form);
+    assert.equal(start.status, 201, JSON.stringify(start.data));
+    // Immediate resend is blocked by the 60 second cooldown
+    const cooldown = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
+    assert.equal(cooldown.status, 429);
+    assert.equal(cooldown.data.error, 'OTP_COOLDOWN');
+    // Age the OTP so resend is allowed; the old OTP is invalidated
+    await pool.query(`UPDATE otp_codes SET created_at = now() - interval '2 minutes' WHERE mobile = $1`, [form.mobile]);
+    const resend = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
+    assert.equal(resend.status, 200, JSON.stringify(resend.data));
+    assert.ok(resend.data.devOtp);
+    assert.notEqual(resend.data.devOtp, start.data.devOtp);
+    const oldOtp = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
+    assert.equal(oldOtp.status, 400);
+    assert.equal(oldOtp.data.error, 'INVALID_OTP');
+    // Five wrong attempts lock the OTP even when the correct code is used next
+    for (let i = 0; i < 4; i++) {
+      const wrong = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: i === 0 ? start.data.devOtp : '000000' });
+      assert.equal(wrong.status, 400);
+    }
+    const fifth = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: '000000' });
+    assert.equal(fifth.status, 400);
+    const locked = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: resend.data.devOtp });
+    assert.equal(locked.status, 400);
+    assert.equal(locked.data.error, 'OTP_LOCKED');
+    // New OTP after cooldown, then expire it in the database
+    await pool.query(`UPDATE otp_codes SET created_at = now() - interval '2 minutes' WHERE mobile = $1`, [form.mobile]);
+    const resend2 = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
+    assert.equal(resend2.status, 200, JSON.stringify(resend2.data));
+    await pool.query(`UPDATE otp_codes SET expires_at = now() - interval '1 minute' WHERE mobile = $1 AND consumed_at IS NULL`, [form.mobile]);
+    const expired = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: resend2.data.devOtp });
+    assert.equal(expired.status, 400);
+    assert.equal(expired.data.error, 'OTP_EXPIRED');
+  });
 });

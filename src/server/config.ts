@@ -39,7 +39,9 @@ export const config = {
 
 export function smsConfigured(): boolean {
   if (config.smsProvider === 'custom') return Boolean(process.env.SMS_API_URL && process.env.SMS_API_KEY);
-  if (config.smsProvider === 'msg91') return Boolean(process.env.MSG91_AUTH_KEY && process.env.MSG91_SENDER_ID);
+  if (config.smsProvider === 'msg91') {
+    return Boolean(process.env.MSG91_AUTH_KEY && process.env.MSG91_SENDER_ID && process.env.MSG91_FLOW_TEMPLATE_ID);
+  }
   return false;
 }
 

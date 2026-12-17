@@ -142,7 +142,7 @@ router.post('/register/start', otpLimiter, async (req, res) => {
       entityId: inserted.id,
       details: { loginId, applicationNo, district: data.district },
     });
-    const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP');
+    const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP', { VAR1: code });
     return { loginId, applicationNo, userId: inserted.id, sms, code };
   });
 
@@ -181,7 +181,8 @@ router.post('/register/verify', otpLimiter, async (req, res) => {
     if (!safeEqualHex(row.code_hash, expected)) {
       await c.query('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = $1', [row.id]);
       await audit(c, { req, actorId: user.id, actorRole: 'CALLER', action: 'OTP_FAILED', entityType: 'user', entityId: user.id });
-      throw bad('Incorrect OTP', 'INVALID_OTP');
+      // Return the error so the transaction commits the failed-attempt counter.
+      return { error: bad('Incorrect OTP', 'INVALID_OTP') };
     }
     await c.query('UPDATE otp_codes SET consumed_at = now() WHERE id = $1', [row.id]);
     await c.query('UPDATE users SET mobile_verified = true WHERE id = $1', [user.id]);
@@ -204,6 +205,7 @@ router.post('/register/verify', otpLimiter, async (req, res) => {
     const sms = await sendSms(c, mobile, smsTemplates.registered(user.login_id), 'REGISTER_CONFIRM');
     return { loginId: user.login_id, applicationNo: user.application_no, sms };
   });
+  if ('error' in result) throw result.error;
 
   res.json({
     verified: true,
@@ -232,7 +234,7 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
     }
     const code = await createOtp(c, user.id, mobile, 'REGISTER');
     await audit(c, { req, actorId: user.id, actorRole: 'CALLER', action: 'OTP_RESENT', entityType: 'user', entityId: user.id });
-    const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP');
+    const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP', { VAR1: code });
     return { sms, code };
   });
   res.json({

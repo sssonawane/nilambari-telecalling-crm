@@ -3,7 +3,11 @@ import { config, smsConfigured } from './config.js';
 
 export type SendResult = { status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string | null; configured: boolean };
 
-async function deliverViaProvider(mobile: string, body: string): Promise<{ ok: boolean; provider: string; error?: string }> {
+async function deliverViaProvider(
+  mobile: string,
+  body: string,
+  variables?: Record<string, string>,
+): Promise<{ ok: boolean; provider: string; error?: string }> {
   const provider = config.smsProvider;
   try {
     if (provider === 'custom') {
@@ -21,34 +25,25 @@ async function deliverViaProvider(mobile: string, body: string): Promise<{ ok: b
     }
     if (provider === 'msg91') {
       const templateId = process.env.MSG91_FLOW_TEMPLATE_ID;
-      if (templateId) {
-        const res = await fetch('https://control.msg91.com/api/v5/flow/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', authkey: process.env.MSG91_AUTH_KEY! },
-          body: JSON.stringify({
-            template_id: templateId,
-            sender: process.env.MSG91_SENDER_ID,
-            recipients: [{ mobiles: `91${mobile}`, VAR1: body }],
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!res.ok) return { ok: false, provider, error: `HTTP ${res.status}` };
-        return { ok: true, provider };
+      if (!templateId || !variables || Object.keys(variables).length === 0) {
+        return { ok: false, provider, error: 'MSG91 Flow template variables are required' };
       }
       const res = await fetch('https://control.msg91.com/api/v5/flow/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', authkey: process.env.MSG91_AUTH_KEY! },
         body: JSON.stringify({
+          template_id: templateId,
           sender: process.env.MSG91_SENDER_ID,
-          route: '4',
-          country: '91',
-          sms: [{ message: body, to: [mobile] }],
+          recipients: [{ mobiles: `91${mobile}`, ...variables }],
         }),
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) return { ok: false, provider, error: `HTTP ${res.status}` };
-      const data: any = await res.json().catch(() => ({}));
-      if (data && data.type === 'error') return { ok: false, provider, error: String(data.message || 'provider error') };
+      const data: any = await res.json().catch(() => null);
+      if (!data || !(data.type === 'success' || data.success === true)) {
+        const reason = String(data?.message || data?.error || 'provider did not accept the request');
+        return { ok: false, provider, error: reason.slice(0, 200) };
+      }
       return { ok: true, provider };
     }
     return { ok: false, provider: provider || 'none', error: 'unsupported provider' };
@@ -66,13 +61,14 @@ export async function sendSms(
   mobile: string,
   body: string,
   category: string,
+  variables?: Record<string, string>,
 ): Promise<SendResult> {
   let status: SendResult['status'] = 'QUEUED';
   let provider: string | null = null;
   let error: string | null = 'SMS provider not configured';
 
   if (smsConfigured()) {
-    const r = await deliverViaProvider(mobile, body);
+    const r = await deliverViaProvider(mobile, body, variables);
     provider = r.provider;
     status = r.ok ? 'SENT' : 'FAILED';
     error = r.ok ? null : r.error ?? 'send failed';
