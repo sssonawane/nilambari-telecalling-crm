@@ -90,13 +90,19 @@ function registrationForm(overrides: Record<string, any> = {}) {
 async function registerAndActivate(c: Client, adminClient: Client, form: any, newPassword = 'Caller@12345') {
   const start = await c.post('/api/auth/register/start', form);
   assert.equal(start.status, 201, JSON.stringify(start.data));
-  assert.ok(start.data.devOtp, 'dev OTP returned when SMS provider is not configured');
-  const verify = await c.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
-  assert.equal(verify.status, 200, JSON.stringify(verify.data));
-  assert.equal(verify.data.loginId, start.data.loginId);
+  assert.equal(start.data.requiresOtp, false);
+  assert.equal(start.data.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+  assert.equal(start.data.message, 'Application submitted. Mobile verification pending Admin approval.');
   const callersList = await adminClient.get('/api/admin/callers?status=PENDING');
   const caller = callersList.data.callers.find((x: any) => x.loginId === start.data.loginId);
   assert.ok(caller, 'pending caller visible to admin');
+  assert.equal(caller.mobileVerified, false);
+  assert.equal(caller.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+  const earlyApprove = await adminClient.post(`/api/admin/callers/${caller.id}/approve`);
+  assert.equal(earlyApprove.status, 400);
+  assert.equal(earlyApprove.data.error, 'MOBILE_NOT_VERIFIED');
+  const verifyMobile = await adminClient.post(`/api/admin/callers/${caller.id}/verify-mobile`);
+  assert.equal(verifyMobile.status, 200, JSON.stringify(verifyMobile.data));
   const approve = await adminClient.post(`/api/admin/callers/${caller.id}/approve`);
   assert.equal(approve.status, 200, JSON.stringify(approve.data));
   assert.ok(approve.data.devSetupUrl, 'setup link returned in dev when SMS is not configured');
@@ -176,26 +182,34 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     assert.equal(r.data.smsConfigured, false);
   });
 
-  await t.test('03 Caller self-registration, OTP verification, unique Caller ID, admin notification', async () => {
+  await t.test('03 Caller self-registration without OTP, manual verification status, unique Caller ID, admin notification', async () => {
     const form = registrationForm();
     const start = await A.post('/api/auth/register/start', form);
     assert.equal(start.status, 201, JSON.stringify(start.data));
     assert.equal(start.data.loginId, 'NIL-CALL-0001');
     assert.match(start.data.applicationNo, /^NIL-APP-\d{4}$/);
-    assert.equal(start.data.smsStatus, 'QUEUED'); // never claimed as sent
-    // Wrong OTP rejected
-    const wrong = await A.post('/api/auth/register/verify', { mobile: form.mobile, otp: '000000' });
-    assert.equal(wrong.status, 400);
-    assert.equal(wrong.data.error, 'INVALID_OTP');
-    // Correct OTP
-    const verify = await A.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
-    assert.equal(verify.status, 200);
-    assert.equal(verify.data.loginId, 'NIL-CALL-0001');
-    assert.equal(verify.data.status, 'PENDING');
-    // Duplicate mobile blocked
-    const dup = await fresh.post('/api/auth/register/start', registrationForm({ fullName: 'Other' }));
-    assert.equal(dup.status, 409);
-    assert.equal(dup.data.error, 'MOBILE_EXISTS');
+    assert.equal(start.data.requiresOtp, false);
+    assert.equal(start.data.otpSent, false);
+    assert.equal(start.data.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+    assert.equal(start.data.message, 'Application submitted. Mobile verification pending Admin approval.');
+    assert.equal(start.data.smsStatus, undefined);
+    // No OTP was created, and OTP verification is not possible for this application
+    const otpRows = await pool.query(`SELECT 1 FROM otp_codes WHERE mobile = $1`, [form.mobile]);
+    assert.equal(otpRows.rows.length, 0);
+    const verify = await A.post('/api/auth/register/verify', { mobile: form.mobile, otp: '123456' });
+    assert.equal(verify.status, 400);
+    assert.equal(verify.data.error, 'MANUAL_VERIFICATION_REQUIRED');
+    // A second submission for the same unverified mobile updates the pending application
+    const resubmit = await fresh.post('/api/auth/register/start', form);
+    assert.equal(resubmit.status, 201, JSON.stringify(resubmit.data));
+    assert.equal(resubmit.data.loginId, start.data.loginId);
+    const userCount = await pool.query(`SELECT COUNT(*)::int AS n FROM users WHERE mobile = $1`, [form.mobile]);
+    assert.equal(userCount.rows[0].n, 1);
+    // Stored status is pending manual verification
+    const row = await one<any>(pool, `SELECT mobile_verified, mobile_verification_status, status FROM users WHERE mobile = $1`, [form.mobile]);
+    assert.equal(row.mobile_verified, false);
+    assert.equal(row.mobile_verification_status, 'PENDING_MANUAL_VERIFICATION');
+    assert.equal(row.status, 'PENDING');
     // Admin notification exists
     const notifs = await admin.get('/api/admin/notifications');
     assert.ok(notifs.data.notifications.some((n: any) => n.type === 'NEW_REGISTRATION' && n.message.includes('NIL-CALL-0001')));
@@ -206,8 +220,8 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     // Invalid password setup token rejected
     const badToken = await fresh.post('/api/auth/set-password', { token: 'not-a-real-token', password: 'NewPass@123', confirmPassword: 'NewPass@123' });
     assert.equal(badToken.status, 400);
-    // Audit of registration start + verify
-    const audit = await admin.get('/api/admin/audit?action=REGISTER_VERIFIED');
+    // Audit of registration start exists
+    const audit = await admin.get('/api/admin/audit?action=REGISTER_STARTED');
     assert.ok(audit.data.logs.length >= 1);
   });
 
@@ -216,6 +230,29 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     const caller = list.data.callers.find((x: any) => x.loginId === 'NIL-CALL-0001');
     assert.ok(caller);
     callerAId = caller.id;
+    assert.equal(caller.mobileVerified, false);
+    assert.equal(caller.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+    // Approval is blocked until mobile verification is done
+    const early = await admin.post(`/api/admin/callers/${caller.id}/approve`);
+    assert.equal(early.status, 400);
+    assert.equal(early.data.error, 'MOBILE_NOT_VERIFIED');
+    // Owner (not Admin) cannot mark mobile verification
+    const ownerVerify = await owner.post(`/api/admin/callers/${caller.id}/verify-mobile`);
+    assert.equal(ownerVerify.status, 403);
+    // Caller cannot mark mobile verification
+    const callerVerify = await A.post(`/api/admin/callers/${caller.id}/verify-mobile`);
+    assert.equal(callerVerify.status, 401);
+    // Admin manually verifies the mobile number
+    const verifyMobile = await admin.post(`/api/admin/callers/${caller.id}/verify-mobile`);
+    assert.equal(verifyMobile.status, 200, JSON.stringify(verifyMobile.data));
+    assert.equal(verifyMobile.data.mobileVerificationStatus, 'VERIFIED');
+    const again = await admin.post(`/api/admin/callers/${caller.id}/verify-mobile`);
+    assert.equal(again.status, 409);
+    assert.equal(again.data.error, 'ALREADY_VERIFIED');
+    // Duplicate mobile is blocked after Admin verifies it
+    const dup = await fresh.post('/api/auth/register/start', registrationForm({ fullName: 'Other' }));
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.error, 'MOBILE_EXISTS');
     // Pending caller has no password setup yet
     const approve = await admin.post(`/api/admin/callers/${caller.id}/approve`);
     assert.equal(approve.status, 200, JSON.stringify(approve.data));
@@ -251,7 +288,6 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     const start = await D.post('/api/auth/register/start', form);
     assert.equal(start.status, 201);
     assert.equal(start.data.loginId, 'NIL-CALL-0002');
-    await D.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
     const list = await admin.get('/api/admin/callers?status=PENDING');
     const rejected = list.data.callers.find((x: any) => x.loginId === start.data.loginId);
     const rej = await admin.post(`/api/admin/callers/${rejected.id}/reject`, { reason: 'Incomplete details' });
@@ -759,7 +795,7 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
   await t.test('15 Audit log records all important actions and is immutable', async () => {
     const actions = new Set((await admin.get('/api/admin/audit?limit=500')).data.logs.map((l: any) => l.action));
     for (const expected of [
-      'OWNER_CREATED', 'ADMIN_CREATED', 'REGISTER_STARTED', 'REGISTER_VERIFIED', 'CALLER_APPROVED', 'PASSWORD_SET',
+      'OWNER_CREATED', 'ADMIN_CREATED', 'REGISTER_STARTED', 'CALLER_MOBILE_VERIFIED', 'CALLER_APPROVED', 'PASSWORD_SET',
       'LOGIN_SUCCESS', 'LOGIN_FAILED', 'DAILY_REPORT_CREATED', 'DAILY_REPORT_UPDATED', 'LEAD_CREATED', 'LEAD_UPDATED',
       'KYC_STATUS_UPDATED', 'KYC_DOCUMENT_UPLOADED', 'KYC_DOCUMENT_VIEWED', 'ID_APPLICATION_CREATED', 'ID_APPLICATION_UPDATED',
       'ID_VERIFIED', 'ID_REJECTED', 'COMMISSION_GENERATED', 'COMMISSION_CHANGED', 'PAYMENT_RECORDED', 'CALLER_BLOCKED',
@@ -860,9 +896,8 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     assert.equal(start.status, 201, JSON.stringify(start.data));
     assert.match(start.data.loginId, /^NIL-CALL-\d{4}$/);
     assert.match(start.data.applicationNo, /^NIL-APP-\d{4}$/);
-    const verify = await E.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
-    assert.equal(verify.status, 200, JSON.stringify(verify.data));
-    assert.equal(verify.data.applicationNo, start.data.applicationNo);
+    assert.equal(start.data.requiresOtp, false);
+    assert.equal(start.data.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
     const list = await admin.get('/api/admin/callers?status=PENDING');
     const pending = list.data.callers.find((x: any) => x.loginId === start.data.loginId);
     assert.ok(pending);
@@ -922,6 +957,13 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     const resubmitted = list2.data.callers.find((x: any) => x.loginId === start.data.loginId);
     assert.ok(resubmitted);
     assert.equal(resubmitted.address, 'Plot 12, Main Road, Sinnar, Nashik 422113');
+    assert.equal(resubmitted.mobileVerified, false);
+    assert.equal(resubmitted.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+    const earlyApprove = await admin.post(`/api/admin/callers/${resubmitted.id}/approve`);
+    assert.equal(earlyApprove.status, 400);
+    assert.equal(earlyApprove.data.error, 'MOBILE_NOT_VERIFIED');
+    const verifyMobile = await admin.post(`/api/admin/callers/${resubmitted.id}/verify-mobile`);
+    assert.equal(verifyMobile.status, 200, JSON.stringify(verifyMobile.data));
     const approve = await admin.post(`/api/admin/callers/${resubmitted.id}/approve`);
     assert.equal(approve.status, 200, JSON.stringify(approve.data));
     const setupToken = new URL(approve.data.devSetupUrl).searchParams.get('token')!;
@@ -932,41 +974,45 @@ test('NILAMBARI TELECALLING CRM acceptance tests', async (t) => {
     assert.equal(login.data.user.role, 'CALLER');
   });
 
-  await t.test('20 OTP resend cooldown, old OTP invalidation, attempt lockout and expiry', async () => {
+  await t.test('20 Manual mobile verification is mandatory before approval and Admin-only', async () => {
     const F = new Client();
-    const form = registrationForm({ fullName: 'OTP Security Test', mobile: '9812345687', whatsapp: '9812345687' });
+    const form = registrationForm({ fullName: 'Manual Verification Test', mobile: '9812345687', whatsapp: '9812345687' });
     const start = await F.post('/api/auth/register/start', form);
     assert.equal(start.status, 201, JSON.stringify(start.data));
-    // Immediate resend is blocked by the 60 second cooldown
-    const cooldown = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
-    assert.equal(cooldown.status, 429);
-    assert.equal(cooldown.data.error, 'OTP_COOLDOWN');
-    // Age the OTP so resend is allowed; the old OTP is invalidated
-    await pool.query(`UPDATE otp_codes SET created_at = now() - interval '2 minutes' WHERE mobile = $1`, [form.mobile]);
+    assert.equal(start.data.requiresOtp, false);
+    assert.equal(start.data.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+    assert.equal(start.data.message, 'Application submitted. Mobile verification pending Admin approval.');
+    // Resend OTP is not available for manual verification applications
     const resend = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
-    assert.equal(resend.status, 200, JSON.stringify(resend.data));
-    assert.ok(resend.data.devOtp);
-    assert.notEqual(resend.data.devOtp, start.data.devOtp);
-    const oldOtp = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: start.data.devOtp });
-    assert.equal(oldOtp.status, 400);
-    assert.equal(oldOtp.data.error, 'INVALID_OTP');
-    // Five wrong attempts lock the OTP even when the correct code is used next
-    for (let i = 0; i < 4; i++) {
-      const wrong = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: i === 0 ? start.data.devOtp : '000000' });
-      assert.equal(wrong.status, 400);
-    }
-    const fifth = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: '000000' });
-    assert.equal(fifth.status, 400);
-    const locked = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: resend.data.devOtp });
-    assert.equal(locked.status, 400);
-    assert.equal(locked.data.error, 'OTP_LOCKED');
-    // New OTP after cooldown, then expire it in the database
-    await pool.query(`UPDATE otp_codes SET created_at = now() - interval '2 minutes' WHERE mobile = $1`, [form.mobile]);
-    const resend2 = await F.post('/api/auth/resend-otp', { mobile: form.mobile });
-    assert.equal(resend2.status, 200, JSON.stringify(resend2.data));
-    await pool.query(`UPDATE otp_codes SET expires_at = now() - interval '1 minute' WHERE mobile = $1 AND consumed_at IS NULL`, [form.mobile]);
-    const expired = await F.post('/api/auth/register/verify', { mobile: form.mobile, otp: resend2.data.devOtp });
-    assert.equal(expired.status, 400);
-    assert.equal(expired.data.error, 'OTP_EXPIRED');
+    assert.equal(resend.status, 400);
+    assert.equal(resend.data.error, 'NOT_REGISTERED');
+    const list = await admin.get('/api/admin/callers?status=PENDING');
+    const pending = list.data.callers.find((x: any) => x.loginId === start.data.loginId);
+    assert.ok(pending);
+    assert.equal(pending.mobileVerified, false);
+    assert.equal(pending.mobileVerificationStatus, 'PENDING_MANUAL_VERIFICATION');
+    // Approval is refused until mobile verification is done
+    const early = await admin.post(`/api/admin/callers/${pending.id}/approve`);
+    assert.equal(early.status, 400);
+    assert.equal(early.data.error, 'MOBILE_NOT_VERIFIED');
+    // Owner cannot mark mobile verified; Admin only
+    const byOwner = await owner.post(`/api/admin/callers/${pending.id}/verify-mobile`);
+    assert.equal(byOwner.status, 403);
+    // Admin marks mobile verified
+    const verified = await admin.post(`/api/admin/callers/${pending.id}/verify-mobile`);
+    assert.equal(verified.status, 200, JSON.stringify(verified.data));
+    const detail = await admin.get(`/api/admin/callers/${pending.id}`);
+    assert.equal(detail.data.caller.mobileVerified, true);
+    assert.equal(detail.data.caller.mobileVerificationStatus, 'VERIFIED');
+    assert.ok(detail.data.caller.mobileVerifiedAt);
+    const audit = await admin.get('/api/admin/audit?action=CALLER_MOBILE_VERIFIED');
+    assert.ok(audit.data.logs.some((l: any) => l.entity_id === pending.id && l.actor_role === 'ADMIN'));
+    // A second verify request is refused
+    const again = await admin.post(`/api/admin/callers/${pending.id}/verify-mobile`);
+    assert.equal(again.status, 409);
+    assert.equal(again.data.error, 'ALREADY_VERIFIED');
+    // Now approval works
+    const approve = await admin.post(`/api/admin/callers/${pending.id}/approve`);
+    assert.equal(approve.status, 200, JSON.stringify(approve.data));
   });
 });

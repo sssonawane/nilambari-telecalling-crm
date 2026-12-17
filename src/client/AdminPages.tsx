@@ -11,6 +11,7 @@ import {
   errMsg,
   fmtDate,
   fmtDateTime,
+  toInputDate,
   useAuth,
   useToast,
   type NavItem,
@@ -223,14 +224,21 @@ export function AdminDashboard() {
 // ---------------------------------------------------------------------------
 // Callers management
 // ---------------------------------------------------------------------------
+function mobileVerificationLabel(status?: string, verified?: boolean) {
+  if (verified || status === 'VERIFIED') return 'Verified';
+  if (status === 'PENDING_OTP') return 'Pending OTP verification';
+  return 'Pending manual verification';
+}
+
 export function AdminCallersPage() {
   const t = useToast();
+  const { user: currentUser } = useAuth();
   const [callers, setCallers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
   const [detail, setDetail] = useState<any>(null);
-  const [modal, setModal] = useState<{ kind: 'approve' | 'reject' | 'block' | 'reset' | 'unblock' | 'correction'; caller: any } | null>(null);
+  const [modal, setModal] = useState<{ kind: 'approve' | 'reject' | 'block' | 'reset' | 'unblock' | 'correction' | 'verifyMobile'; caller: any } | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [devLink, setDevLink] = useState('');
@@ -272,6 +280,7 @@ export function AdminCallersPage() {
     setBusy(true);
     try {
       let d: any = { ok: true };
+      if (modal.kind === 'verifyMobile') d = await post(`/admin/callers/${modal.caller.id}/verify-mobile`);
       if (modal.kind === 'approve') d = await post(`/admin/callers/${modal.caller.id}/approve`);
       if (modal.kind === 'reject') d = await post(`/admin/callers/${modal.caller.id}/reject`, { reason });
       if (modal.kind === 'block') d = await post(`/admin/callers/${modal.caller.id}/block`, { reason });
@@ -282,6 +291,7 @@ export function AdminCallersPage() {
       setDevLink(dev);
       const labels: Record<string, string> = {
         approve: 'Caller approved.',
+        verifyMobile: 'Mobile number marked verified.',
         reject: 'Caller rejected.',
         block: 'Caller blocked and all sessions revoked.',
         unblock: 'Caller unblocked.',
@@ -366,7 +376,7 @@ export function AdminCallersPage() {
                     </td>
                     <td>
                       {c.mobile}
-                      <div className="muted">{c.mobileVerified ? 'Verified' : 'Not verified'}</div>
+                      <div className="muted">{mobileVerificationLabel(c.mobileVerificationStatus, c.mobileVerified)}</div>
                     </td>
                     <td>{c.district || '-'}</td>
                     <td>
@@ -432,6 +442,11 @@ export function AdminCallersPage() {
           {detailTab === 'info' && (
             <>
               <div className="btn-row" style={{ marginBottom: 12 }}>
+                {currentUser?.role === 'ADMIN' && !detail.caller.mobileVerified && ['PENDING', 'CORRECTION_REQUIRED'].includes(detail.caller.status) && (
+                  <button className="btn btn-green btn-sm" onClick={() => { setReason(''); setModal({ kind: 'verifyMobile', caller: detail.caller }); }}>
+                    Mark Mobile Verified
+                  </button>
+                )}
                 {['PENDING', 'CORRECTION_REQUIRED'].includes(detail.caller.status) && (
                   <>
                     <button className="btn btn-green btn-sm" onClick={() => { setReason(''); setModal({ kind: 'approve', caller: detail.caller }); }}>
@@ -484,7 +499,7 @@ export function AdminCallersPage() {
                 <dt>Mobile / WhatsApp</dt>
                 <dd>
                   {detail.caller.mobile} / {detail.caller.whatsapp || '-'}{' '}
-                  {detail.caller.mobileVerified ? '✓ verified' : '✗ not verified'}
+                  {detail.caller.mobileVerified ? '✓' : '✗'} {mobileVerificationLabel(detail.caller.mobileVerificationStatus, detail.caller.mobileVerified)}
                 </dd>
                 <dt>Email</dt>
                 <dd>{detail.caller.email || '-'}</dd>
@@ -600,7 +615,9 @@ export function AdminCallersPage() {
       {modal && (
         <Modal
           title={
-            modal.kind === 'approve'
+            modal.kind === 'verifyMobile'
+              ? 'Verify Mobile Number / मोबाईल पडताळणी'
+              : modal.kind === 'approve'
               ? 'Approve Caller / मंजुरी द्या'
               : modal.kind === 'reject'
                 ? 'Reject Caller / नाकारा'
@@ -617,8 +634,21 @@ export function AdminCallersPage() {
           <p className="muted">
             {modal.caller.loginId} · {modal.caller.fullName}
           </p>
+          {modal.kind === 'verifyMobile' && (
+            <div className="note note-gold">
+              Confirm that you checked the caller's mobile number. This marks the mobile number as verified. Approval is a separate step.
+            </div>
+          )}
           {modal.kind === 'approve' && (
-            <div className="note note-green">The caller will become ACTIVE. An SMS with the Login ID and secure password setup link will be sent (when SMS provider is configured).</div>
+            <div className="note note-green">
+              The caller will become ACTIVE. An SMS with the Login ID and secure password setup link will be sent (when SMS provider is configured).
+              {!modal.caller.mobileVerified && (
+                <>
+                  <br />
+                  <strong>Mobile verification is pending. Admin must mark the mobile number verified before approval.</strong>
+                </>
+              )}
+            </div>
           )}
           {modal.kind === 'block' && (
             <>
@@ -802,7 +832,7 @@ export function AdminLeadsPage() {
                           setEdit({
                             id: l.id,
                             status: l.status,
-                            followUpDate: l.follow_up_date ? fmtDate(l.follow_up_date) : '',
+                            followUpDate: toInputDate(l.follow_up_date),
                             notes: l.notes || '',
                             customerName: l.customer_name,
                             businessName: l.business_name || '',

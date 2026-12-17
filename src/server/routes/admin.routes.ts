@@ -67,6 +67,8 @@ function callerRow(u: any) {
     preferredLanguage: u.preferred_language,
     status: u.status,
     mobileVerified: u.mobile_verified,
+    mobileVerificationStatus: u.mobile_verification_status || (u.mobile_verified ? 'VERIFIED' : 'PENDING_MANUAL_VERIFICATION'),
+    mobileVerifiedAt: u.mobile_verified_at || null,
     mustSetPassword: u.must_set_password,
     blockedReason: u.blocked_reason,
     blockedAt: u.blocked_at,
@@ -278,12 +280,33 @@ router.get('/callers/:id', async (req, res) => {
   res.json(data);
 });
 
+router.post('/callers/:id/verify-mobile', requireRole('ADMIN'), async (req, res) => {
+  await tx(req.user!, async (c) => {
+    const caller = await one<any>(c, 'SELECT * FROM users WHERE id = $1 AND role = $2 FOR UPDATE', [req.params.id, 'CALLER']);
+    if (!caller) throw notFound('Caller not found');
+    if (caller.mobile_verified) throw conflict('Mobile number is already verified', 'ALREADY_VERIFIED');
+    await c.query(
+      `UPDATE users SET mobile_verified = true, mobile_verification_status = 'VERIFIED',
+         mobile_verified_by = $1, mobile_verified_at = now() WHERE id = $2`,
+      [req.user!.id, caller.id],
+    );
+    await audit(c, {
+      req,
+      action: 'CALLER_MOBILE_VERIFIED',
+      entityType: 'user',
+      entityId: caller.id,
+      details: { loginId: caller.login_id, method: 'ADMIN_MANUAL' },
+    });
+  });
+  res.json({ ok: true, mobileVerificationStatus: 'VERIFIED', message: 'Mobile number marked verified.' });
+});
+
 router.post('/callers/:id/approve', async (req, res) => {
   const result = await tx(req.user!, async (c) => {
     const caller = await one<any>(c, 'SELECT * FROM users WHERE id = $1 AND role = $2 FOR UPDATE', [req.params.id, 'CALLER']);
     if (!caller) throw notFound('Caller not found');
     if (!['PENDING', 'REJECTED', 'CORRECTION_REQUIRED'].includes(caller.status)) throw conflict(`Caller is already ${caller.status}`, 'INVALID_STATE');
-    if (!caller.mobile_verified) throw bad('Caller has not verified the mobile number yet', 'MOBILE_NOT_VERIFIED');
+    if (!caller.mobile_verified) throw bad('Mobile verification is pending. Admin must mark the mobile number verified before approving.', 'MOBILE_NOT_VERIFIED');
     const link = await createPasswordSetupLink(c, req, caller.id, 'CALLER_APPROVED');
     await c.query(
       `UPDATE users SET status='ACTIVE', must_set_password=true, approved_by=$1, approved_at=now(),

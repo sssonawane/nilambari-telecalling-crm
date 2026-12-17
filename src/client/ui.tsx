@@ -66,6 +66,12 @@ export function Money({ v }: { v: number }) {
   return <>₹{Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</>;
 }
 
+export function toInputDate(v: any): string {
+  if (!v) return '';
+  const s = typeof v === 'string' ? v : new Date(v).toISOString();
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '';
+}
+
 export function fmtDate(v: any): string {
   if (!v) return '-';
   const s = typeof v === 'string' ? v : new Date(v).toISOString();

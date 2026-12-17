@@ -20,7 +20,7 @@ import {
 import { audit, notifyAdmins } from '../audit.js';
 import { bad, conflict, HttpError, normalizeMobile, str, unauthorized } from '../http.js';
 import { authLimiter, otpLimiter } from '../middleware.js';
-import { sendSms, smsTemplates } from '../sms.js';
+import { sendSms, smsTemplates, type SendResult } from '../sms.js';
 import { storePhotoDataUrl } from '../uploads.js';
 import { firstZodError, passwordSchema, registrationSchema, correctionSchema } from '../validation.js';
 
@@ -68,8 +68,10 @@ async function createOtp(c: any, userId: string, mobile: string, purpose: 'REGIS
   return code;
 }
 
-function devOtpAllowed(): boolean {
-  return !config.isProd && !smsConfigured();
+const MANUAL_VERIFICATION_MESSAGE = 'Application submitted. Mobile verification pending Admin approval.';
+
+function registrationOtpRequested(): boolean {
+  return config.registrationOtpEnabled && smsConfigured();
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +92,9 @@ router.post('/register/start', otpLimiter, async (req, res) => {
 
   const result = await tx(null, async (c) => {
     const existing = await one<any>(c, 'SELECT * FROM users WHERE mobile = $1 FOR UPDATE', [mobile]);
+    let loginId: string;
+    let applicationNo: string;
+    let inserted: any;
     if (existing) {
       if (existing.mobile_verified) {
         throw conflict('This mobile number is already registered. Please log in.', 'MOBILE_EXISTS');
@@ -97,42 +102,96 @@ router.post('/register/start', otpLimiter, async (req, res) => {
       if (existing.role !== 'CALLER' || existing.status !== 'PENDING') {
         throw conflict('This mobile number is not available for registration.', 'MOBILE_EXISTS');
       }
-      // Unverified pending registration: replace it with the fresh form data.
+      // Unverified pending registration: update it in place with the fresh form data.
+      // Never delete the user row (audit logs and history must stay intact).
       await c.query('DELETE FROM otp_codes WHERE mobile = $1 AND user_id = $2', [mobile, existing.id]);
       await c.query('DELETE FROM admin_notifications WHERE entity_type = $1 AND entity_id = $2', ['user', existing.id]);
-      await c.query('DELETE FROM users WHERE id = $1', [existing.id]);
+      loginId = existing.login_id;
+      applicationNo = existing.application_no;
+      if (!applicationNo) {
+        const appSeq = await one<{ no: string }>(c, `SELECT 'NIL-APP-' || lpad(nextval('application_no_seq')::text, 4, '0') AS no`);
+        applicationNo = appSeq!.no;
+      }
+      inserted = await one<any>(
+        c,
+        `UPDATE users SET full_name=$1, whatsapp=$2, email=$3, district=$4, taluka=$5, village=$6, address=$7,
+           preferred_language=$8, password_hash=$9, application_no=$10, status='PENDING', mobile_verified=false,
+           mobile_verification_status='PENDING_MANUAL_VERIFICATION', terms_accepted_at=now()
+         WHERE id=$11 RETURNING *`,
+        [
+          data.fullName,
+          whatsapp,
+          email,
+          data.district,
+          data.taluka,
+          data.village,
+          data.address,
+          data.preferredLanguage,
+          passwordHash,
+          applicationNo,
+          existing.id,
+        ],
+      );
+    } else {
+      const seq = await one<{ code: string }>(c, `SELECT 'NIL-CALL-' || lpad(nextval('caller_code_seq')::text, 4, '0') AS code`);
+      loginId = seq!.code;
+      const appSeq = await one<{ no: string }>(c, `SELECT 'NIL-APP-' || lpad(nextval('application_no_seq')::text, 4, '0') AS no`);
+      applicationNo = appSeq!.no;
+      inserted = await one<any>(
+        c,
+        `INSERT INTO users(role, login_id, application_no, full_name, mobile, whatsapp, email, district, taluka, village, address,
+                           preferred_language, password_hash, status, mobile_verified, mobile_verification_status, terms_accepted_at)
+         VALUES ('CALLER',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'PENDING',false,'PENDING_MANUAL_VERIFICATION',now())
+         RETURNING *`,
+        [
+          loginId,
+          applicationNo,
+          data.fullName,
+          mobile,
+          whatsapp,
+          email,
+          data.district,
+          data.taluka,
+          data.village,
+          data.address,
+          data.preferredLanguage,
+          passwordHash,
+        ],
+      );
     }
-    const seq = await one<{ code: string }>(c, `SELECT 'NIL-CALL-' || lpad(nextval('caller_code_seq')::text, 4, '0') AS code`);
-    const loginId = seq!.code;
-    const appSeq = await one<{ no: string }>(c, `SELECT 'NIL-APP-' || lpad(nextval('application_no_seq')::text, 4, '0') AS no`);
-    const applicationNo = appSeq!.no;
-    const inserted = await one<any>(
-      c,
-      `INSERT INTO users(role, login_id, application_no, full_name, mobile, whatsapp, email, district, taluka, village, address,
-                         preferred_language, password_hash, status, mobile_verified, terms_accepted_at)
-       VALUES ('CALLER',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'PENDING',false,now())
-       RETURNING *`,
-      [
-        loginId,
-        applicationNo,
-        data.fullName,
-        mobile,
-        whatsapp,
-        email,
-        data.district,
-        data.taluka,
-        data.village,
-        data.address,
-        data.preferredLanguage,
-        passwordHash,
-      ],
-    );
     let photoPath: string | null = null;
     if (data.photoDataUrl) {
       photoPath = await storePhotoDataUrl(inserted.id, data.photoDataUrl);
       await c.query('UPDATE users SET photo_path = $1 WHERE id = $2', [photoPath, inserted.id]);
     }
-    const code = await createOtp(c, inserted.id, mobile, 'REGISTER');
+
+    let code: string | null = null;
+    let sms: SendResult | null = null;
+    let requiresOtp = false;
+    if (registrationOtpRequested()) {
+      code = await createOtp(c, inserted.id, mobile, 'REGISTER');
+      sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP', { VAR1: code });
+      if (sms.status === 'SENT') {
+        requiresOtp = true;
+        await c.query(`UPDATE users SET mobile_verification_status = 'PENDING_OTP' WHERE id = $1`, [inserted.id]);
+      } else {
+        // OTP delivery failed (for example MSG91 is unavailable). Do not block
+        // registration: drop the unused OTP and wait for Admin manual verification.
+        await c.query('DELETE FROM otp_codes WHERE mobile = $1 AND user_id = $2 AND purpose = $3', [mobile, inserted.id, 'REGISTER']);
+        code = null;
+      }
+    }
+
+    const mobileVerificationStatus = requiresOtp ? 'PENDING_OTP' : 'PENDING_MANUAL_VERIFICATION';
+    if (!requiresOtp) {
+      await notifyAdmins(
+        c,
+        'NEW_REGISTRATION',
+        `New caller registration ${loginId} - ${data.fullName} (${data.district || 'Maharashtra'}) is pending approval. Mobile verification pending Admin.`,
+        'user',
+        inserted.id,
+      );
+    }
     await audit(c, {
       req,
       actorId: inserted.id,
@@ -140,20 +199,22 @@ router.post('/register/start', otpLimiter, async (req, res) => {
       action: 'REGISTER_STARTED',
       entityType: 'user',
       entityId: inserted.id,
-      details: { loginId, applicationNo, district: data.district },
+      details: { loginId, applicationNo, district: data.district, mobileVerificationStatus },
     });
-    const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP', { VAR1: code });
-    return { loginId, applicationNo, userId: inserted.id, sms, code };
+    return { loginId, applicationNo, userId: inserted.id, sms, code, requiresOtp, mobileVerificationStatus };
   });
 
   res.status(201).json({
     registrationId: result.userId,
     loginId: result.loginId,
     applicationNo: result.applicationNo,
-    otpSent: result.sms.status === 'SENT',
-    smsStatus: result.sms.status,
-    ...(devOtpAllowed() ? { devOtp: result.code } : {}),
-    message: result.sms.status === 'SENT' ? 'OTP sent to your mobile number. Enter it to verify.' : result.sms.configured ? 'OTP could not be sent by SMS. Please try again.' : 'SMS is not configured. OTP was not sent. Contact the administrator.',
+    requiresOtp: result.requiresOtp,
+    otpSent: result.requiresOtp,
+    mobileVerificationStatus: result.mobileVerificationStatus,
+    ...(result.sms ? { smsStatus: result.sms.status } : {}),
+    message: result.requiresOtp
+      ? 'OTP sent to your mobile number. Enter it to verify.'
+      : MANUAL_VERIFICATION_MESSAGE,
   });
 });
 
@@ -168,6 +229,7 @@ router.post('/register/verify', otpLimiter, async (req, res) => {
     if (!user) throw bad('Registration not found for this mobile number', 'NOT_REGISTERED');
     if (user.mobile_verified) throw conflict('Mobile number is already verified', 'ALREADY_VERIFIED');
     if (user.status !== 'PENDING') throw bad('This registration cannot be verified', 'INVALID_STATE');
+    if (user.mobile_verification_status !== 'PENDING_OTP') throw bad('This registration is pending Admin mobile verification.', 'MANUAL_VERIFICATION_REQUIRED');
     const row = await one<any>(
       c,
       `SELECT * FROM otp_codes WHERE mobile = $1 AND purpose = 'REGISTER' AND consumed_at IS NULL
@@ -185,7 +247,7 @@ router.post('/register/verify', otpLimiter, async (req, res) => {
       return { error: bad('Incorrect OTP', 'INVALID_OTP') };
     }
     await c.query('UPDATE otp_codes SET consumed_at = now() WHERE id = $1', [row.id]);
-    await c.query('UPDATE users SET mobile_verified = true WHERE id = $1', [user.id]);
+    await c.query(`UPDATE users SET mobile_verified = true, mobile_verification_status = 'VERIFIED' WHERE id = $1`, [user.id]);
     await notifyAdmins(
       c,
       'NEW_REGISTRATION',
@@ -221,7 +283,13 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
   if (!mobile) throw bad('Enter a valid mobile number', 'INVALID_MOBILE');
   const result = await tx(null, async (c) => {
     const user = await one<any>(c, 'SELECT * FROM users WHERE mobile = $1 FOR UPDATE', [mobile]);
-    if (!user || user.role !== 'CALLER' || user.status !== 'PENDING' || user.mobile_verified) {
+    if (
+      !user ||
+      user.role !== 'CALLER' ||
+      user.status !== 'PENDING' ||
+      user.mobile_verified ||
+      user.mobile_verification_status !== 'PENDING_OTP'
+    ) {
       throw bad('No pending registration found for this mobile number', 'NOT_REGISTERED');
     }
     const recent = await one<any>(
@@ -235,13 +303,22 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
     const code = await createOtp(c, user.id, mobile, 'REGISTER');
     await audit(c, { req, actorId: user.id, actorRole: 'CALLER', action: 'OTP_RESENT', entityType: 'user', entityId: user.id });
     const sms = await sendSms(c, mobile, smsTemplates.otp(code), 'OTP', { VAR1: code });
-    return { sms, code };
+    if (sms.status !== 'SENT') {
+      // Delivery failed. Do not block the applicant: fall back to manual Admin verification.
+      await c.query('DELETE FROM otp_codes WHERE mobile = $1 AND user_id = $2 AND purpose = $3', [mobile, user.id, 'REGISTER']);
+      await c.query(`UPDATE users SET mobile_verification_status = 'PENDING_MANUAL_VERIFICATION' WHERE id = $1`, [user.id]);
+      return { sms, requiresOtp: false, mobileVerificationStatus: 'PENDING_MANUAL_VERIFICATION' };
+    }
+    return { sms, requiresOtp: true, mobileVerificationStatus: 'PENDING_OTP' };
   });
   res.json({
-    otpSent: result.sms.status === 'SENT',
+    requiresOtp: result.requiresOtp,
+    otpSent: result.requiresOtp,
+    mobileVerificationStatus: result.mobileVerificationStatus,
     smsStatus: result.sms.status,
-    ...(devOtpAllowed() ? { devOtp: result.code } : {}),
-    message: result.sms.status === 'SENT' ? 'A new OTP has been sent.' : result.sms.configured ? 'OTP could not be sent by SMS. Please try again.' : 'SMS is not configured. OTP was not sent. Contact the administrator.',
+    message: result.requiresOtp
+      ? 'A new OTP has been sent.'
+      : MANUAL_VERIFICATION_MESSAGE,
   });
 });
 
@@ -361,7 +438,7 @@ router.post('/registration/correct', authLimiter, async (req, res) => {
     if (row.status !== 'CORRECTION_REQUIRED') throw bad('This registration is not awaiting correction', 'INVALID_STATE');
     await c.query(
       `UPDATE users SET full_name=$1, whatsapp=$2, email=$3, district=$4, taluka=$5, village=$6, address=$7,
-         preferred_language=$8, status='PENDING', correction_note=NULL, mobile_verified=true
+         preferred_language=$8, status='PENDING', correction_note=NULL
        WHERE id=$9`,
       [data.fullName, whatsapp, str(data.email, 200), data.district, data.taluka, data.village, data.address, data.preferredLanguage, row.user_id],
     );

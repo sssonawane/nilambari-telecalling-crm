@@ -99,7 +99,8 @@ export function RegisterPage() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [otp, setOtp] = useState('');
-  const [devOtp, setDevOtp] = useState('');
+  const [requiresOtp, setRequiresOtp] = useState(false);
+  const [verifiedByOtp, setVerifiedByOtp] = useState(false);
   const [otpMessage, setOtpMessage] = useState('');
   const [loginId, setLoginId] = useState('');
   const [applicationNo, setApplicationNo] = useState('');
@@ -148,9 +149,11 @@ export function RegisterPage() {
       const d = await api('/auth/register/start', { method: 'POST', body: { ...form, photoDataUrl: photo } });
       setLoginId(d.loginId);
       setApplicationNo(d.applicationNo || '');
-      setDevOtp(d.devOtp || '');
       setOtpMessage(d.message || '');
-      setStep(3);
+      setRequiresOtp(Boolean(d.requiresOtp));
+      setVerifiedByOtp(false);
+      setOtp('');
+      setStep(d.requiresOtp ? 3 : 4);
     } catch (e) {
       setErr(errMsg(e));
     } finally {
@@ -166,6 +169,7 @@ export function RegisterPage() {
       const d = await api('/auth/register/verify', { method: 'POST', body: { mobile: form.mobile, otp } });
       if (d.loginId) setLoginId(d.loginId);
       if (d.applicationNo) setApplicationNo(d.applicationNo);
+      setVerifiedByOtp(true);
       setStep(4);
     } catch (e) {
       setErr(errMsg(e));
@@ -179,8 +183,11 @@ export function RegisterPage() {
     setBusy(true);
     try {
       const d = await api('/auth/resend-otp', { method: 'POST', body: { mobile: form.mobile } });
-      if (d.devOtp) setDevOtp(d.devOtp);
       if (d.message) setOtpMessage(d.message);
+      if (d.requiresOtp === false) {
+        setVerifiedByOtp(false);
+        setStep(4);
+      }
     } catch (e) {
       setErr(errMsg(e));
     } finally {
@@ -196,8 +203,8 @@ export function RegisterPage() {
       <div className="tabs">
         <span className={`tab ${step === 1 ? 'active' : ''}`}>1. Details / माहिती</span>
         <span className={`tab ${step === 2 ? 'active' : ''}`}>2. Review / पडताळणी</span>
-        <span className={`tab ${step === 3 ? 'active' : ''}`}>3. OTP / OTP</span>
-        <span className={`tab ${step === 4 ? 'active' : ''}`}>4. Done / पूर्ण</span>
+        {requiresOtp && <span className={`tab ${step === 3 ? 'active' : ''}`}>3. OTP / OTP</span>}
+        <span className={`tab ${step === 4 ? 'active' : ''}`}>{requiresOtp ? '4' : '3'}. Done / पूर्ण</span>
       </div>
       {err && <div className="note note-red">{err}</div>}
 
@@ -301,7 +308,7 @@ export function RegisterPage() {
               Edit Information / माहिती बदला
             </button>
             <button type="button" className="btn btn-green" onClick={start} disabled={busy}>
-              {busy ? 'Sending OTP...' : 'Confirm & Send OTP / OTP पाठवा'}
+              {busy ? 'Submitting...' : 'Submit Application / अर्ज सादर करा'}
             </button>
           </div>
         </div>
@@ -310,11 +317,6 @@ export function RegisterPage() {
       {step === 3 && (
         <form onSubmit={verify}>
           <div className="note">{otpMessage || `OTP is sent to ${form.mobile}. Enter the 6-digit code.`}</div>
-          {devOtp && (
-            <div className="dev-box">
-              <strong>Development mode:</strong> SMS provider is not configured, so no SMS was sent. Your OTP is <strong className="mono">{devOtp}</strong>. In production this code is sent only by SMS.
-            </div>
-          )}
           <Field label="OTP" mr="ओटीपी">
             <input className="input" inputMode="numeric" maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))} required />
           </Field>
@@ -332,7 +334,7 @@ export function RegisterPage() {
       {step === 4 && (
         <div>
           <div className="note note-green">
-            <strong>Registration submitted! Mobile verified successfully.</strong>
+            <strong>{verifiedByOtp ? 'Registration submitted! Mobile verified successfully.' : 'Application submitted. Mobile verification pending Admin approval.'}</strong>
             <br />
             Application Number: <strong className="mono">{applicationNo || '-'}</strong>
             <br />
@@ -340,7 +342,7 @@ export function RegisterPage() {
             <br />
             Application Status: <strong>PENDING APPROVAL</strong>
             <br />
-            The admin will review your profile. After approval, you will get an SMS with your Login ID and a secure password setup link.
+            The admin will {verifiedByOtp ? 'review your profile' : 'verify your mobile number and review your profile'}. After approval, you will get an SMS with your Login ID and a secure password setup link.
           </div>
           <p className="muted" lang="mr">
             तुमचा अर्ज जमा झाला. अर्ज क्रमांक <strong>{applicationNo}</strong> आणि कॉलर आयडी <strong>{loginId}</strong> आहे. ॲडमिन मंजुरीनंतर तुम्हाला SMS द्वारे लॉगिन आयडी व पासवर्ड सेट करण्याची लिंक मिळेल.

@@ -25,6 +25,7 @@ export const config = {
   uploadDir: path.resolve(process.env.UPLOAD_DIR || './uploads'),
   photoMaxSize: Number(process.env.PHOTO_MAX_SIZE) || 2 * 1024 * 1024,
   smsProvider: (process.env.SMS_PROVIDER || '').toLowerCase(),
+  registrationOtpEnabled: process.env.REGISTRATION_OTP_ENABLED === 'true',
   autoMigrate: process.env.AUTO_MIGRATE ? process.env.AUTO_MIGRATE === 'true' : !isProd,
   accessTokenMinutes: 20,
   refreshTokenDays: 30,
