@@ -56,6 +56,7 @@ export function createApp() {
   if (clientDir) {
     app.use(express.static(clientDir, { index: false }));
     app.get(/^(?!\/api\/).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(clientDir, 'index.html'));
     });
   }
