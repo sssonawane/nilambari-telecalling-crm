@@ -281,7 +281,16 @@ export function AdminCallersPage() {
     try {
       let d: any = { ok: true };
       if (modal.kind === 'verifyMobile') d = await post(`/admin/callers/${modal.caller.id}/verify-mobile`);
-      if (modal.kind === 'approve') d = await post(`/admin/callers/${modal.caller.id}/approve`);
+      if (modal.kind === 'approve') {
+        if (!modal.caller.mobileVerified) {
+          try {
+            await post(`/admin/callers/${modal.caller.id}/verify-mobile`);
+          } catch (e: any) {
+            if (e?.code !== 'ALREADY_VERIFIED') throw e;
+          }
+        }
+        d = await post(`/admin/callers/${modal.caller.id}/approve`);
+      }
       if (modal.kind === 'reject') d = await post(`/admin/callers/${modal.caller.id}/reject`, { reason });
       if (modal.kind === 'block') d = await post(`/admin/callers/${modal.caller.id}/block`, { reason });
       if (modal.kind === 'unblock') d = await post(`/admin/callers/${modal.caller.id}/unblock`);
@@ -645,7 +654,7 @@ export function AdminCallersPage() {
               {!modal.caller.mobileVerified && (
                 <>
                   <br />
-                  <strong>Mobile verification is pending. Admin must mark the mobile number verified before approval.</strong>
+                  <strong>Mobile verification is pending. Click "Verify Mobile &amp; Approve" to mark the mobile number verified and approve in one step.</strong>
                 </>
               )}
             </div>
@@ -687,7 +696,7 @@ export function AdminCallersPage() {
           {devLink && modal.kind === 'reset' && <div className="dev-box mono">{devLink}</div>}
           <div className="btn-row">
             <button className="btn btn-green" onClick={act} disabled={busy || ((modal.kind === 'block' || modal.kind === 'reject' || modal.kind === 'correction') && reason.trim().length < 2)}>
-              {busy ? 'Please wait...' : 'Confirm'}
+              {busy ? 'Please wait...' : modal.kind === 'approve' && !modal.caller.mobileVerified ? 'Verify Mobile & Approve' : 'Confirm'}
             </button>
             <button className="btn btn-ghost" onClick={() => { setModal(null); setDevLink(''); }}>
               Close
