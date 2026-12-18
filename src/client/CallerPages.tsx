@@ -265,7 +265,7 @@ export function CallerDailyReportsPage() {
   const edit = (r: any) => {
     setEditingId(r.id);
     setForm({
-      reportDate: fmtDate(r.report_date),
+      reportDate: toInputDate(r.report_date),
       totalCalls: String(r.total_calls),
       answeredCalls: String(r.answered_calls),
       notAnsweredCalls: String(r.not_answered_calls),

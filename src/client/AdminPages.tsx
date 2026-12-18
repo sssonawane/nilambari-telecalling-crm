@@ -1605,8 +1605,11 @@ export function AdminReportsPage() {
   const [to, setTo] = useState(todayStr());
   const [period, setPeriod] = useState('daily');
   const [data, setData] = useState<any>(null);
+  const [dataKey, setDataKey] = useState('');
   const [loading, setLoading] = useState(false);
   const def = REPORTS.find((r) => r.key === key)!;
+  // Never render a previous report's data with the next report's table layout.
+  const view = data && dataKey === key ? data : null;
 
   const qs = () => {
     const p = new URLSearchParams();
@@ -1626,6 +1629,7 @@ export function AdminReportsPage() {
       p.set('format', 'json');
       const d = await get(`${def.path}?${p.toString()}`);
       setData(d);
+      setDataKey(key);
     } catch (e) {
       t.show(errMsg(e), 'err');
     } finally {
@@ -1643,16 +1647,16 @@ export function AdminReportsPage() {
   };
 
   const summaryPairs: [string, string][] = [];
-  if (data) {
+  if (view) {
     if (key === 'callers') {
-      summaryPairs.push(['Callers', String(data.callers.length)], ['Total Calls', String(data.callers.reduce((s: number, r: any) => s + r.totalCalls, 0))], ['Successful IDs', String(data.callers.reduce((s: number, r: any) => s + r.successfulIds, 0))], ['Total Pending Commission', `Rs ${data.callers.reduce((s: number, r: any) => s + r.pendingCommission, 0).toFixed(2)}`]);
+      summaryPairs.push(['Callers', String(view.callers.length)], ['Total Calls', String(view.callers.reduce((s: number, r: any) => s + r.totalCalls, 0))], ['Successful IDs', String(view.callers.reduce((s: number, r: any) => s + r.successfulIds, 0))], ['Total Pending Commission', `Rs ${view.callers.reduce((s: number, r: any) => s + r.pendingCommission, 0).toFixed(2)}`]);
     }
     if (key === 'sales') {
-      summaryPairs.push(['Total Verified IDs', String(data.rows.reduce((s: number, r: any) => s + r.verifiedIds, 0))], ['Total Sales', `Rs ${data.rows.reduce((s: number, r: any) => s + r.sales, 0)}`], ['Caller Commission', `Rs ${data.rows.reduce((s: number, r: any) => s + r.callerCommission, 0).toFixed(2)}`], ['Total Paid', `Rs ${data.rows.reduce((s: number, r: any) => s + r.paymentsPaid, 0).toFixed(2)}`]);
+      summaryPairs.push(['Total Verified IDs', String(view.rows.reduce((s: number, r: any) => s + r.verifiedIds, 0))], ['Total Sales', `Rs ${view.rows.reduce((s: number, r: any) => s + r.sales, 0)}`], ['Caller Commission', `Rs ${view.rows.reduce((s: number, r: any) => s + r.callerCommission, 0).toFixed(2)}`], ['Total Paid', `Rs ${view.rows.reduce((s: number, r: any) => s + r.paymentsPaid, 0).toFixed(2)}`]);
     }
-    if (key === 'pending') summaryPairs.push(['Callers with pending payment', String(data.callers.length)], ['Total Pending', `Rs ${data.totalPending}`]);
-    if (key === 'commissions') summaryPairs.push(['Entries', String(data.commissions.length)], ['Total', `Rs ${data.total}`]);
-    if (key === 'payments') summaryPairs.push(['Payments', String(data.payments.length)], ['Total', `Rs ${data.total}`]);
+    if (key === 'pending') summaryPairs.push(['Callers with pending payment', String(view.callers.length)], ['Total Pending', `Rs ${view.totalPending}`]);
+    if (key === 'commissions') summaryPairs.push(['Entries', String(view.commissions.length)], ['Total', `Rs ${view.total}`]);
+    if (key === 'payments') summaryPairs.push(['Payments', String(view.payments.length)], ['Total', `Rs ${view.total}`]);
   }
 
   return (
@@ -1701,9 +1705,9 @@ export function AdminReportsPage() {
             </button>
           </div>
         </div>
-        {loading ? (
+        {loading || (data && !view) ? (
           <Spinner />
-        ) : !data ? (
+        ) : !view ? (
           <div className="empty">No data</div>
         ) : (
           <>
@@ -1732,7 +1736,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.callers.map((r: any) => (
+                    {view.callers.map((r: any) => (
                       <tr key={r.callerId}>
                         <td className="mono">{r.callerId}</td>
                         <td>{r.name}</td>
@@ -1760,7 +1764,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.districts.map((r: any) => (
+                    {view.districts.map((r: any) => (
                       <tr key={r.district}>
                         <td>{r.district}</td>
                         <td className="num">{r.leads}</td>
@@ -1785,7 +1789,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.rows.map((r: any) => (
+                    {view.rows.map((r: any) => (
                       <tr key={r.bucket}>
                         <td>{fmtDate(r.bucket)}</td>
                         <td className="num">{r.verifiedIds}</td>
@@ -1811,7 +1815,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.commissions.map((r: any) => (
+                    {view.commissions.map((r: any) => (
                       <tr key={r.id}>
                         <td>{fmtDate(r.created_at)}</td>
                         <td>
@@ -1838,7 +1842,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.payments.map((r: any) => (
+                    {view.payments.map((r: any) => (
                       <tr key={r.id}>
                         <td>{fmtDate(r.payment_date)}</td>
                         <td className="mono">{r.receipt_no}</td>
@@ -1867,7 +1871,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.callers.map((r: any) => (
+                    {view.callers.map((r: any) => (
                       <tr key={r.loginId}>
                         <td className="mono">{r.loginId}</td>
                         <td>{r.name}</td>
@@ -1894,7 +1898,7 @@ export function AdminReportsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.callers.map((r: any) => (
+                    {view.callers.map((r: any) => (
                       <tr key={r.login_id}>
                         <td className="mono">{r.login_id}</td>
                         <td>{r.full_name}</td>

@@ -50,7 +50,7 @@ export function LoginPage() {
       const ae = e as ApiError;
       let msg = errMsg(e);
       if (ae.code === 'PASSWORD_SETUP_REQUIRED') msg = 'Set your password using the secure link sent by SMS, then log in. / कृपया SMS मधील लिंकवरून पासवर्ड सेट करा.';
-      if (ae.code === 'ACCOUNT_PENDING') msg = 'Your account is pending admin approval. / तुमचे खाते ॲडमिन मंजurीसाठी प्रलंबित आहे.';
+      if (ae.code === 'ACCOUNT_PENDING') msg = 'Your account is pending admin approval. / तुमचे खाते ॲडमिन मंजुरीसाठी प्रलंबित आहे.';
       setErr(msg);
     } finally {
       setSubmitting(false);
