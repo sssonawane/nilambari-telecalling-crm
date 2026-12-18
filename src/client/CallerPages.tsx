@@ -268,7 +268,7 @@ export function CallerDailyReportsPage() {
       reportDate: toInputDate(r.report_date),
       totalCalls: String(r.total_calls),
       answeredCalls: String(r.answered_calls),
-      notAnsweredCalls: String(r.not_answered_calls),
+      notAnsweredCalls: '',
       interestedCustomers: String(r.interested_customers),
       followUps: String(r.follow_ups),
       newLeads: String(r.new_leads),
