@@ -35,8 +35,8 @@ const router = Router();
 router.use(authenticate, requireRole('ADMIN', 'OWNER'));
 
 const PAGE_LIMIT = 500;
-const devLinkAllowed = () => !config.isProd && !smsConfigured();
-const devLinkUrl = (req: any, link: string) => link.replace(config.appUrl, `${req.protocol}://${req.get('host')}`);
+const devLinkAllowed = () => !smsConfigured();
+const devLinkUrl = (req: any, link: string) => link;
 const kycUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const KYC_DOC_LABELS: Record<string, string> = {
   CONSENT_FORM: 'Customer Consent Form',
@@ -280,7 +280,7 @@ router.get('/callers/:id', async (req, res) => {
   res.json(data);
 });
 
-router.post('/callers/:id/verify-mobile', requireRole('ADMIN'), async (req, res) => {
+router.post('/callers/:id/verify-mobile', async (req, res) => {
   await tx(req.user!, async (c) => {
     const caller = await one<any>(c, 'SELECT * FROM users WHERE id = $1 AND role = $2 FOR UPDATE', [req.params.id, 'CALLER']);
     if (!caller) throw notFound('Caller not found');
@@ -434,18 +434,25 @@ router.post('/callers/:id/request-correction', async (req, res) => {
 });
 
 router.post('/callers/:id/reset-password-link', async (req, res) => {
-  const result = await tx(req.user!, async (c) => {
-    const target = await one<any>(c, 'SELECT * FROM users WHERE id = $1 AND role = $2 FOR UPDATE', [req.params.id, 'CALLER']);
-    if (!target) throw notFound('Caller not found');
-    if (target.status !== 'ACTIVE') throw conflict('Only active callers can get a new password link', 'INVALID_STATE');
-    const link = await createPasswordSetupLink(c, req, target.id, 'PASSWORD_RESET_LINK');
-    await c.query('UPDATE users SET must_set_password = true WHERE id = $1', [target.id]);
-    await revokeAllSessions(c, target.id);
-    await audit(c, { req, action: 'PASSWORD_RESET_LINK_ISSUED', entityType: 'user', entityId: target.id });
-    const sms = await sendSms(c, target.mobile, smsTemplates.passwordSetup(link), 'PASSWORD_SETUP');
-    return { sms, link };
-  });
-  res.json({ ok: true, smsStatus: result.sms.status, ...(devLinkAllowed() ? { devSetupUrl: devLinkUrl(req, result.link) } : {}) });
+  let smsStatus = 'queued';
+  try {
+    const result = await tx(req.user!, async (c) => {
+      const target = await one<any>(c, 'SELECT * FROM users WHERE id = $1 AND role = $2 FOR UPDATE', [req.params.id, 'CALLER']);
+      if (!target) throw notFound('Caller not found');
+      if (target.status !== 'ACTIVE') throw conflict('Only active callers can get a new password link', 'INVALID_STATE');
+      const link = await createPasswordSetupLink(c, req, target.id, 'PASSWORD_RESET_LINK');
+      await c.query('UPDATE users SET must_set_password = true WHERE id = $1', [target.id]);
+      await revokeAllSessions(c, target.id);
+      await audit(c, { req, action: 'PASSWORD_RESET_LINK_ISSUED', entityType: 'user', entityId: target.id });
+      const sms = await sendSms(c, target.mobile, smsTemplates.passwordSetup(link), 'PASSWORD_SETUP');
+      return { sms, link };
+    });
+    smsStatus = result.sms?.status ?? 'queued';
+    res.json({ ok: true, smsStatus, devSetupUrl: devLinkUrl(req, result.link) });
+  } catch (err) {
+    console.error('Reset password link error:', err);
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid input' });
+  }
 });
 
 router.get('/callers/:id/photo', async (req, res) => {

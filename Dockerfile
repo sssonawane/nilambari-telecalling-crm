@@ -12,5 +12,5 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/db ./db
-EXPOSE 4100
+EXPOSE 4310
 CMD ["node", "dist/server/index.js"]

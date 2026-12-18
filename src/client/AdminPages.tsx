@@ -442,7 +442,7 @@ export function AdminCallersPage() {
           {detailTab === 'info' && (
             <>
               <div className="btn-row" style={{ marginBottom: 12 }}>
-                {currentUser?.role === 'ADMIN' && !detail.caller.mobileVerified && ['PENDING', 'CORRECTION_REQUIRED'].includes(detail.caller.status) && (
+                {['ADMIN', 'OWNER'].includes(currentUser?.role || '') && !detail.caller.mobileVerified && ['PENDING', 'CORRECTION_REQUIRED'].includes(detail.caller.status) && (
                   <button className="btn btn-green btn-sm" onClick={() => { setReason(''); setModal({ kind: 'verifyMobile', caller: detail.caller }); }}>
                     Mark Mobile Verified
                   </button>

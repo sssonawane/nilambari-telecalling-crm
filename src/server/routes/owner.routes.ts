@@ -12,8 +12,8 @@ import { sendSms, smsTemplates } from '../sms.js';
 const router = Router();
 router.use(authenticate, requireRole('OWNER'));
 
-const devLinkAllowed = () => !config.isProd && !smsConfigured();
-const devLinkUrl = (req: any, link: string) => link.replace(config.appUrl, `${req.protocol}://${req.get('host')}`);
+const devLinkAllowed = () => !smsConfigured();
+const devLinkUrl = (req: any, link: string) => link;
 
 router.get('/dashboard', async (req, res) => {
   const data = await tx(req.user!, async (c) => {

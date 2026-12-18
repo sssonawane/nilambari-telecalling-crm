@@ -99,7 +99,7 @@ router.post('/register/start', otpLimiter, async (req, res) => {
       if (existing.mobile_verified) {
         throw conflict('This mobile number is already registered. Please log in.', 'MOBILE_EXISTS');
       }
-      if (existing.role !== 'CALLER' || existing.status !== 'PENDING') {
+      if (existing.role !== 'CALLER' || existing.status !== 'PENDING' && existing.status !== 'REJECTED' && existing.status !== 'BLOCKED') {
         throw conflict('This mobile number is not available for registration.', 'MOBILE_EXISTS');
       }
       // Unverified pending registration: update it in place with the fresh form data.
